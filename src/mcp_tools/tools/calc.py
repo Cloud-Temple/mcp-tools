@@ -27,11 +27,16 @@ except Exception as e:
 
 
 def register(mcp: MCPServer) -> None:
+    # Limite lue au démarrage pour être annoncée dans le schéma (le modèle la voit avant
+    # d'appeler) ; l'appel relit le réglage courant.
+    max_chars = get_settings().calc_max_expression_chars
 
     @mcp.tool()
     @traced_tool("calc")
     async def calc(
-        expr: Annotated[str, Field(description="Expression mathématique Python à évaluer (ex: '(3+5)*2', 'math.sqrt(144)', 'statistics.mean([10,20,30])')")],
+        expr: Annotated[str, Field(description=(
+            "Expression mathématique Python à évaluer (ex: '(3+5)*2', 'math.sqrt(144)', "
+            f"'statistics.mean([10,20,30])'). {max_chars} caractères au plus."))],
         ctx: Optional[Context] = None,
     ) -> dict:
         """Calcule une expression mathématique Python dans une sandbox isolée. Modules math et statistics pré-importés. Ex: '(3+5)*2', 'math.sqrt(144)', 'statistics.mean([10,20,30])'."""
@@ -43,9 +48,10 @@ def register(mcp: MCPServer) -> None:
             if not expr or not expr.strip():
                 return {"status": "error", "message": "Paramètre 'expr' requis (ex: '(3 + 5) * 2', 'math.sqrt(144)')"}
 
-            # Limite de taille de l'expression
-            if len(expr) > 1000:
-                return {"status": "error", "message": f"Expression trop longue ({len(expr)} chars, max 1000)"}
+            # Limite de taille de l'expression (CALC_MAX_EXPRESSION_CHARS)
+            limit = settings.calc_max_expression_chars
+            if len(expr) > limit:
+                return {"status": "error", "message": f"Expression trop longue ({len(expr)} chars, max {limit})"}
 
             # Construire le script Python
             script = _CALC_SCRIPT_TEMPLATE.format(expr_repr=repr(expr))

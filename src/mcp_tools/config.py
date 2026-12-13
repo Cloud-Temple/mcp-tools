@@ -173,6 +173,12 @@ class Settings(BaseSettings):
     sandbox_dns: str = "8.8.8.8,8.8.4.4"  # DNS pour les sandbox réseau (séparés par virgule)
     sandbox_enabled: bool = True  # False = exécution locale (dev sans Docker)
 
+    # --- calc ---
+    # Longueur maximale d'une expression `calc`, annoncée dans le schéma de l'outil.
+    # Plafond 20000 : l'expression part en un seul argument `python3 -c` (MAX_ARG_STRLEN
+    # du noyau, 131072 octets), soit 4 octets UTF-8 par caractère au pire.
+    calc_max_expression_chars: int = Field(default=10000, ge=1, le=20000)
+
     # --- Espace /tmp de shell par session MCP (#72) ---
     # Volume tmpfs monté sur /tmp à chaque appel shell d'une même session.
     # Mémoire de l'hôte au pire cas : shell_workspace_max_total_bytes, données,

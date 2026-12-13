@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `calc` : la longueur maximale d'une expression passe de 1 000 à 10 000 caractères,
+  réglable par `CALC_MAX_EXPRESSION_CHARS` (1 à 20 000), et elle est annoncée dans la
+  description du paramètre `expr`. À 1 000, des calculs légitimes (tableau
+  d'amortissement, statistiques sur 24 valeurs) étaient refusés sans que le modèle
+  puisse le prévoir.
+
 ## [0.11.1] — en préparation, non publiée
 
 ### Changed
