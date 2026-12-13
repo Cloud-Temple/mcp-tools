@@ -2,8 +2,9 @@
 
 À 1 000 caractères, des calculs légitimes (amortissement, statistiques sur 24 valeurs)
 étaient refusés sans que le schéma le dise. La limite vient du réglage
-`calc_max_expression_chars` ; son plafond (20 000) est tenu par l'argument unique
-`python3 -c` (MAX_ARG_STRLEN), vérifié ici par une vraie exécution locale.
+`calc_max_expression_chars` (plafond 20 000). Le script passe par l'entrée standard
+(`python3 -`, `docker run -i`) : aucune limite d'argument (MAX_ARG_STRLEN), vérifié ici par
+une vraie exécution locale du pire cas `repr()`.
 """
 import asyncio
 from types import SimpleNamespace
@@ -132,3 +133,47 @@ def test_limite_appliquee_avant_la_sandbox(monkeypatch):
 def test_reglage_lu_depuis_l_environnement(monkeypatch):
     monkeypatch.setenv("CALC_MAX_EXPRESSION_CHARS", "1234")
     assert config.Settings().calc_max_expression_chars == 1234
+
+
+# --- Chemins d'erreur après le passage par l'entrée standard (contre-relecture) ---
+
+def test_erreur_python_rendue_par_calc_error(monkeypatch):
+    """Vraie exécution locale : l'erreur levée par l'expression revient en `status: error`."""
+    handler = calc_handler(monkeypatch, 100)
+    result = asyncio.run(handler("1/0"))
+    assert result["status"] == "error"
+    assert "division by zero" in result["message"]
+    assert result["sandbox"] is False
+
+
+def test_code_de_retour_non_nul_rend_la_sortie_d_erreur():
+    """Vraie exécution `python3 -` d'un script qui écrit sur stderr et sort en 2."""
+    script = "import sys\nsys.stderr.write('boom')\nsys.exit(2)\n"
+    result = asyncio.run(calc._run_local(script, "x", None))
+    assert result == {"status": "error", "message": "boom", "sandbox": False}
+
+
+def test_delai_depasse_tue_et_recolte_le_processus(monkeypatch):
+    """Délai simulé sur `communicate` : le vrai processus `python3 -` est tué puis récolté."""
+    lances = []
+    vrai_exec = asyncio.create_subprocess_exec
+
+    async def exec_trace(*args, **kwargs):
+        process = await vrai_exec(*args, **kwargs)
+        lances.append(process)
+        return process
+
+    async def delai(aw, timeout):
+        aw.close()
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(calc.asyncio, "create_subprocess_exec", exec_trace)
+    monkeypatch.setattr(calc.asyncio, "wait_for", delai)
+    async def scenario():
+        result = await calc._run_local("print(1)", "1", None)
+        # Lu dans la boucle, avant sa fermeture (qui récolterait le processus de toute façon).
+        return result, [p.returncode for p in lances]
+
+    result, codes = asyncio.run(scenario())
+    assert result["status"] == "error" and result["message"].startswith("Timeout")
+    assert len(codes) == 1 and codes[0] is not None  # tué et récolté au retour, pas de zombie

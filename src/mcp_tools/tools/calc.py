@@ -111,6 +111,7 @@ async def _run_sandbox(script: str, expr: str, settings) -> dict:
         except asyncio.TimeoutError:
             record_activity("sandbox.timeout", level="warning", message="Délai de sandbox dépassé", details={"sandbox_id": container_name, "timeout": timeout})
             process.kill()
+            await process.wait()  # récolte le client docker tué (pas de processus zombie)
             # Nettoyage du conteneur
             cleanup = await asyncio.create_subprocess_exec(
                 "docker", "kill", container_name,
@@ -187,6 +188,7 @@ async def _run_local(script: str, expr: str, settings) -> dict:
             )
         except asyncio.TimeoutError:
             process.kill()
+            await process.wait()  # récolte le processus tué (pas de zombie)
             return {"status": "error", "message": f"Timeout ({timeout}s) — expression trop complexe ?"}
 
         stdout_str = stdout.decode("utf-8", errors="replace").strip()
