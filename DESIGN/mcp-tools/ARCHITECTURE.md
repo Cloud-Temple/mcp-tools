@@ -207,7 +207,7 @@ sandbox éphémère **sans réseau** :
 3. Le résultat est parsé (int/float/texte) et retourné
 4. **Sécurité par la sandbox** : pas de safe eval AST complexe — la sandbox Docker isole complètement (pas de réseau, pas de filesystem, non-root)
 
-**Limite** : 1000 chars max, timeout 10s + 15s marge conteneur.
+**Limite** : 10 000 caractères par défaut (`CALC_MAX_EXPRESSION_CHARS`, 1 à 20 000), annoncée dans le schéma ; script passé par l'entrée standard ; timeout 10s + 15s marge conteneur.
 **Nommage conteneurs** : `calc-{uuid}`
 **Fallback dev** : `SANDBOX_ENABLED=false` → subprocess python3 local.
 

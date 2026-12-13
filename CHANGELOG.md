@@ -12,7 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   réglable par `CALC_MAX_EXPRESSION_CHARS` (1 à 20 000), et elle est annoncée dans la
   description du paramètre `expr`. À 1 000, des calculs légitimes (tableau
   d'amortissement, statistiques sur 24 valeurs) étaient refusés sans que le modèle
-  puisse le prévoir.
+  puisse le prévoir. Le script part sur l'entrée standard (`python3 -`, `docker run -i`)
+  et non plus en argument : aucune limite noyau d'argument (MAX_ARG_STRLEN), quelle que
+  soit la forme de l'expression.
 
 ## [0.11.1] — en préparation, non publiée
 

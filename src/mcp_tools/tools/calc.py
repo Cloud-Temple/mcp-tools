@@ -28,7 +28,8 @@ except Exception as e:
 
 def register(mcp: MCPServer) -> None:
     # Limite lue au démarrage pour être annoncée dans le schéma (le modèle la voit avant
-    # d'appeler) ; l'appel relit le réglage courant.
+    # d'appeler). `get_settings()` est mis en cache au démarrage : schéma et contrôle
+    # lisent la même valeur.
     max_chars = get_settings().calc_max_expression_chars
 
     @mcp.tool()
@@ -74,7 +75,7 @@ async def _run_sandbox(script: str, expr: str, settings) -> dict:
     timeout = 10  # 10s max pour un calcul
 
     cmd = [
-        "docker", "run", "--rm",
+        "docker", "run", "--rm", "-i",
         "--name", container_name,
         "--network=none",
         "--read-only",
@@ -86,7 +87,9 @@ async def _run_sandbox(script: str, expr: str, settings) -> dict:
         "--security-opt=no-new-privileges:true",
         f"--tmpfs=/tmp:noexec,nosuid,nodev,size={settings.sandbox_tmpfs_size}",
         settings.sandbox_image,
-        "python3", "-c", script,
+        # Script lu sur l'entrée standard (`-i`, `python3 -`) : aucun argument ne porte
+        # l'expression, donc aucune limite MAX_ARG_STRLEN quelle que soit sa forme repr().
+        "python3", "-",
     ]
 
     process = None
@@ -94,6 +97,7 @@ async def _run_sandbox(script: str, expr: str, settings) -> dict:
         record_activity("sandbox.starting", message="Création de la sandbox", details={"sandbox_id": container_name, "timeout": timeout})
         process = await asyncio.create_subprocess_exec(
             *cmd,
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -101,7 +105,7 @@ async def _run_sandbox(script: str, expr: str, settings) -> dict:
 
         try:
             stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
+                process.communicate(input=script.encode("utf-8")),
                 timeout=timeout + 15,  # marge démarrage conteneur
             )
         except asyncio.TimeoutError:
@@ -170,14 +174,15 @@ async def _run_local(script: str, expr: str, settings) -> dict:
 
     try:
         process = await asyncio.create_subprocess_exec(
-            "python3", "-c", script,
+            "python3", "-",
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
 
         try:
             stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
+                process.communicate(input=script.encode("utf-8")),
                 timeout=timeout,
             )
         except asyncio.TimeoutError:

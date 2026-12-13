@@ -175,8 +175,8 @@ class Settings(BaseSettings):
 
     # --- calc ---
     # Longueur maximale d'une expression `calc`, annoncée dans le schéma de l'outil.
-    # Plafond 20000 : l'expression part en un seul argument `python3 -c` (MAX_ARG_STRLEN
-    # du noyau, 131072 octets), soit 4 octets UTF-8 par caractère au pire.
+    # Le script passe par l'entrée standard (aucune limite d'argument) ; le plafond borne
+    # le texte renvoyé (`expr` en écho) et le travail de `eval`.
     calc_max_expression_chars: int = Field(default=10000, ge=1, le=20000)
 
     # --- Espace /tmp de shell par session MCP (#72) ---

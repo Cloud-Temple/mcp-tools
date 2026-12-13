@@ -79,13 +79,56 @@ def test_expression_de_1500_caracteres_calculee_en_vrai(monkeypatch):
     assert str(result["result"]) == "1500"
 
 
-def test_plafond_tient_dans_un_argument_python_c(monkeypatch):
-    # Au plafond, avec des caractères de 4 octets UTF-8 : l'argument `python3 -c` doit
-    # passer (MAX_ARG_STRLEN = 131072 octets) et le calcul aboutir.
+def test_plafond_pire_cas_repr_passe_par_l_entree_standard(monkeypatch):
+    # Pire cas de repr() : un caractère non imprimable hors BMP s'échappe en \\UXXXXXXXX
+    # (10 octets). 20 000 caractères donnent un script d'environ 200 Ko, au-delà de
+    # MAX_ARG_STRLEN (131 072) : en argument `python3 -c`, l'appel échouait (E2BIG).
     handler = calc_handler(monkeypatch, 20000)
-    inner = "𝔸" * (20000 - len("len('')"))
+    inner = "\U000f0000" * (20000 - len("len('')"))
     expr = f"len('{inner}')"
-    assert len(expr) == 20000
+    assert len(expr) == 20000 and len(repr(expr)) > 131072
     result = asyncio.run(handler(expr))
     assert result["status"] == "success", result
     assert str(result["result"]) == str(len(inner))
+
+
+def test_sandbox_recoit_le_script_sur_l_entree_standard(monkeypatch):
+    captured = {}
+
+    class Process:
+        returncode = 0
+
+        async def communicate(self, input=None):
+            captured["input"] = input
+            return b"42\n", b""
+
+    async def fake_exec(*cmd, **kwargs):
+        captured["cmd"], captured["kwargs"] = cmd, kwargs
+        return Process()
+
+    monkeypatch.setattr(calc, "record_activity", lambda *a, **k: None)
+    monkeypatch.setattr(calc.asyncio, "create_subprocess_exec", fake_exec)
+    sandbox = SimpleNamespace(sandbox_memory="256m", sandbox_cpus="0.5", sandbox_pids_limit=10,
+                              sandbox_tmpfs_size="32m", sandbox_image="img")
+    result = asyncio.run(calc._run_sandbox("print(6*7)", "6*7", sandbox))
+    assert result["status"] == "success"
+    cmd = captured["cmd"]
+    assert "-i" in cmd and cmd[-3:] == ("img", "python3", "-") and "-c" not in cmd
+    assert captured["kwargs"]["stdin"] is calc.asyncio.subprocess.PIPE
+    assert captured["input"] == b"print(6*7)"
+
+
+def test_limite_appliquee_avant_la_sandbox(monkeypatch):
+    run_sandbox = AsyncMock()
+    monkeypatch.setattr(calc, "_run_sandbox", run_sandbox)
+    monkeypatch.setattr(calc.shutil, "which", lambda name: "/usr/bin/docker")
+    handler = calc_handler(monkeypatch, 10)
+    monkeypatch.setattr(calc, "get_settings", lambda: settings(10, sandbox_enabled=True))
+    result = asyncio.run(handler("1+" * 5 + "1"))  # 11 caractères
+    assert result["message"] == "Expression trop longue (11 chars, max 10)"
+    run_sandbox.assert_not_awaited()
+
+
+def test_reglage_lu_depuis_l_environnement(monkeypatch):
+    monkeypatch.setenv("CALC_MAX_EXPRESSION_CHARS", "1234")
+    assert config.Settings().calc_max_expression_chars == 1234
