@@ -92,6 +92,8 @@ def _run_concat(monkeypatch: pytest.MonkeyPatch, fake: _FakeS3, *, paths: list[s
         paths=paths,
         separator=separator,
     )
+    script, params_json = script
+    monkeypatch.setattr(sys, "stdin", io.StringIO(params_json.decode("utf-8")))
     stdout = io.StringIO()
     with contextlib.redirect_stdout(stdout):
         exec(compile(script, "<files-sandbox>", "exec"), {"__name__": "__main__"})
@@ -208,7 +210,7 @@ def test_local_concat_cancellation_kills_and_reaps_the_subprocess(monkeypatch: p
             self.reaped = False
             self._finished = asyncio.Event()
 
-        async def communicate(self) -> tuple[bytes, bytes]:
+        async def communicate(self, input=None) -> tuple[bytes, bytes]:
             await self._finished.wait()
             return b"", b""
 
@@ -227,7 +229,7 @@ def test_local_concat_cancellation_kills_and_reaps_the_subprocess(monkeypatch: p
 
     async def exercise() -> None:
         monkeypatch.setattr(files.asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
-        task = asyncio.create_task(files._run_local("pass", 30, object()))
+        task = asyncio.create_task(files._run_local(("pass", b"{}"), 30, object()))
         await asyncio.sleep(0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -253,5 +255,6 @@ def test_local_concat_cancellation_kills_and_reaps_the_subprocess(monkeypatch: p
         paths=["source.md"],
         separator="\n",
     )
+    script, _ = script
     assert "tempfile.TemporaryFile(" in script
     assert "NamedTemporaryFile" not in script

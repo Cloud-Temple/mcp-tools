@@ -26,6 +26,7 @@ from ..auth.context import check_tool_access
 from ..config import get_settings
 from ..observability import record_activity, traced_tool
 from . import shell_workspace
+from .script_input import interpreter_command
 
 
 def _truncate(text: str, max_chars: int) -> str:
@@ -344,6 +345,7 @@ async def _run_in_sandbox(command: str, shell: str, timeout: int, settings, netw
     Après un délai dépassé ou une annulation, la tâche de nettoyage est ajoutée à `cleanups`.
     """
     exec_flag = SHELL_EXEC_FLAGS.get(shell, "-c")
+    command_args, script_input = interpreter_command(shell, exec_flag, command)
     container_name = f"sandbox-{uuid.uuid4().hex[:12]}"
     docker_cmd = [
         "docker", "run", "--rm",
@@ -408,10 +410,12 @@ async def _run_in_sandbox(command: str, shell: str, timeout: int, settings, netw
         settings.sandbox_image,
     ])
     if workspace_args:
-        docker_cmd.extend(shell_workspace.confined_command(shell, exec_flag, command))
+        docker_cmd.extend(shell_workspace.confined_command(*command_args[:3]) + command_args[3:])
     else:
-        docker_cmd.extend([shell, exec_flag, command])
+        docker_cmd.extend(command_args)
 
+    if script_input is not None:
+        docker_cmd.insert(3, "-i")
     record_activity("sandbox.starting", message="Création de la sandbox", details={"sandbox_id": container_name, "network": network, "timeout": timeout})
     process = None
     try:
@@ -419,11 +423,12 @@ async def _run_in_sandbox(command: str, shell: str, timeout: int, settings, netw
         # create_subprocess_exec peut survenir après le démarrage du conteneur.
         process = await asyncio.create_subprocess_exec(
             *docker_cmd,
+            **({"stdin": asyncio.subprocess.PIPE} if script_input is not None else {}),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
         record_activity("sandbox.started", message="Sandbox démarrée", details={"sandbox_id": container_name})
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        stdout, stderr = await asyncio.wait_for((process.communicate(input=script_input) if script_input is not None else process.communicate()), timeout=timeout)
     except asyncio.TimeoutError:
         record_activity("sandbox.timeout", level="warning", message="Délai de sandbox dépassé", details={"sandbox_id": container_name, "timeout": timeout})
         # Tuer le process docker run ET le conteneur Docker. La réponse attend au plus
@@ -486,17 +491,19 @@ async def _run_in_sandbox(command: str, shell: str, timeout: int, settings, netw
 async def _run_local(command: str, shell: str, cwd: Optional[str], timeout: int, settings) -> dict:
     """Fallback : exécution locale via subprocess (dev uniquement)."""
     exec_flag = SHELL_EXEC_FLAGS.get(shell, "-c")
-    shell_cmd = [shell, exec_flag, command]
+    command_args, script_input = interpreter_command(shell, exec_flag, command)
+    shell_cmd = command_args
 
     process = await asyncio.create_subprocess_exec(
         *shell_cmd,
+        **({"stdin": asyncio.subprocess.PIPE} if script_input is not None else {}),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
     )
 
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        stdout, stderr = await asyncio.wait_for((process.communicate(input=script_input) if script_input is not None else process.communicate()), timeout=timeout)
     except asyncio.TimeoutError:
         try:
             process.kill()

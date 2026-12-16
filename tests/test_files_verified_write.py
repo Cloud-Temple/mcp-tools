@@ -62,7 +62,9 @@ def sandbox(monkeypatch):
     monkeypatch.setitem(sys.modules, "botocore", botocore)
     monkeypatch.setitem(sys.modules, "botocore.config", config)
 
-    async def execute(script, timeout, settings):
+    async def execute(program, timeout, settings):
+        script, params_json = program
+        monkeypatch.setattr(sys, "stdin", io.StringIO(params_json.decode("utf-8")))
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             exec(compile(script, "<files-sandbox-test>", "exec"), {"__name__": "__main__"})  # noqa: S102 - script réel, boto3 doublé

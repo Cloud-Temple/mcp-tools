@@ -17,6 +17,7 @@ Fallback : si SANDBOX_ENABLED=false, utilise httpx localement (dev sans Docker)
 avec la même validation anti-SSRF.
 """
 
+import base64
 import asyncio
 import ipaddress
 import json as json_lib
@@ -31,6 +32,7 @@ from pydantic import Field
 from mcp.server.mcpserver import MCPServer, Context
 from ..auth.context import check_tool_access
 from .raw_text import RawText
+from .script_input import interpreter_command, oversized_argument
 from ..config import get_settings
 from ..observability import bind_activity, record_activity, traced_tool
 
@@ -187,10 +189,21 @@ def _build_shell_script(curl_parts: list[str]) -> str:
     Construit un script shell qui exécute curl et retourne les résultats
     de manière structurée (status code, headers, body séparés par des marqueurs).
     """
+    curl_parts = list(curl_parts)
+    prelude = ""
+    if len(curl_parts) >= 3 and curl_parts[-3] == "-d":
+        index = len(curl_parts) - 3
+        data = curl_parts[index + 1]
+        if oversized_argument(data):
+            encoded = base64.b64encode(data.encode("utf-8")).decode("ascii")
+            prelude = "base64 -d > /tmp/request-body <<'MCP_REQUEST_BODY'\n" + encoded + "\nMCP_REQUEST_BODY\n"
+            curl_parts[index:index + 2] = ["--data-binary", "@/tmp/request-body"]
+    if any(oversized_argument(part) for part in curl_parts):
+        raise ValueError("HTTP : URL, en-tête ou authentification trop volumineux pour un argument système")
     # Échapper chaque argument curl pour le shell
     escaped_curl = " ".join(shlex.quote(p) for p in curl_parts)
 
-    return f"""
+    return prelude + f"""
 STATUS=$({escaped_curl} 2>/tmp/err)
 EXIT=$?
 echo "===MCP_STATUS==="
@@ -305,6 +318,7 @@ async def _run_in_sandbox(
         auth_type, auth_value, timeout, verify_ssl,
     )
     script = _build_shell_script(curl_parts)
+    script_args, script_input = interpreter_command("sh", "-c", script)
     container_name = f"http-{uuid.uuid4().hex[:12]}"
 
     docker_cmd = [
@@ -322,14 +336,18 @@ async def _run_in_sandbox(
         "--user=sandbox:sandbox",
         *[f"--dns={d.strip()}" for d in settings.sandbox_dns.split(",") if d.strip()],
         settings.sandbox_image,
-        "sh", "-c", script,
+        *script_args,
     ]
+
+    if script_input is not None:
+        docker_cmd.insert(3, "-i")
 
     # Timeout total = timeout curl + 15s marge (démarrage conteneur + overhead)
     container_timeout = timeout + 15
     record_activity("sandbox.starting", message="Création de la sandbox", details={"sandbox_id": container_name, "method": method, "timeout": container_timeout})
     process = await asyncio.create_subprocess_exec(
         *docker_cmd,
+        **({"stdin": asyncio.subprocess.PIPE} if script_input is not None else {}),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -337,7 +355,7 @@ async def _run_in_sandbox(
 
     try:
         stdout, stderr = await asyncio.wait_for(
-            process.communicate(), timeout=container_timeout,
+            (process.communicate(input=script_input) if script_input is not None else process.communicate()), timeout=container_timeout,
         )
     except asyncio.TimeoutError:
         record_activity("sandbox.timeout", level="warning", message="Délai de sandbox dépassé", details={"sandbox_id": container_name, "timeout": container_timeout})

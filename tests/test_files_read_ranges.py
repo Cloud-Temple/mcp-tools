@@ -81,6 +81,8 @@ def _run_read(monkeypatch: pytest.MonkeyPatch, fake: _FakeS3, **kwargs: object) 
         path="document", path2=None, content=None, prefix=None, max_keys=100,
         max_output_chars=50_000, **kwargs,
     )
+    script, params_json = script
+    monkeypatch.setattr(sys, "stdin", io.StringIO(params_json.decode("utf-8")))
     stdout = io.StringIO()
     with contextlib.redirect_stdout(stdout):
         exec(compile(script, "<files-sandbox>", "exec"), {"__name__": "__main__"})

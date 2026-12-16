@@ -34,6 +34,7 @@ from pydantic import Field
 from mcp.server.mcpserver import MCPServer, Context
 from ..auth.context import check_tool_access
 from .raw_text import RawText
+from .script_input import interpreter_command, oversized_argument
 from ..config import get_settings
 from ..observability import bind_activity, record_activity, traced_tool
 
@@ -115,6 +116,15 @@ def _build_ssh_script(
     2. Exécute l'opération SSH/SCP
     3. Retourne un output structuré avec des marqueurs
     """
+    for label, value in (("commande distante", command), ("mot de passe", "SSHPASS=" + password if password else None),
+                         ("cible", username + "@" + host + ":" + (remote_path or ""))):
+        # La commande sudo ajoute le mot de passe à son argument distant.
+        if label == "commande distante" and sudo:
+            value = (f"echo {shlex.quote(password)} | sudo -S {command}"
+                     if auth_type == "password" and password else f"sudo {command}")
+        if value and oversized_argument(value):
+            raise ValueError(f"SSH : {label} trop volumineux pour un argument système")
+
     # Pas de "set -e" : on capture explicitement les exit codes
     # (set -e ferait sortir le script avant EXIT=$? en cas d'erreur SSH)
     lines = ["#!/bin/sh", ""]
@@ -286,6 +296,7 @@ async def _run_in_sandbox(
         content=content,
         connect_timeout=min(SSH_CONNECT_TIMEOUT, timeout),
     )
+    script_args, script_input = interpreter_command("sh", "-c", script)
     container_name = f"ssh-{uuid.uuid4().hex[:12]}"
 
     docker_cmd = [
@@ -303,14 +314,18 @@ async def _run_in_sandbox(
         "--user=sandbox:sandbox",
         *[f"--dns={d.strip()}" for d in settings.sandbox_dns.split(",") if d.strip()],
         settings.sandbox_image,
-        "sh", "-c", script,
+        *script_args,
     ]
+
+    if script_input is not None:
+        docker_cmd.insert(3, "-i")
 
     # Timeout total = timeout SSH + 15s marge (démarrage conteneur)
     container_timeout = timeout + 15
     record_activity("sandbox.starting", message="Création de la sandbox", details={"sandbox_id": container_name, "operation": operation, "timeout": container_timeout})
     process = await asyncio.create_subprocess_exec(
         *docker_cmd,
+        **({"stdin": asyncio.subprocess.PIPE} if script_input is not None else {}),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -318,7 +333,7 @@ async def _run_in_sandbox(
 
     try:
         stdout, stderr = await asyncio.wait_for(
-            process.communicate(), timeout=container_timeout,
+            (process.communicate(input=script_input) if script_input is not None else process.communicate()), timeout=container_timeout,
         )
     except asyncio.TimeoutError:
         record_activity("sandbox.timeout", level="warning", message="Délai de sandbox dépassé", details={"sandbox_id": container_name, "timeout": container_timeout})
@@ -414,15 +429,17 @@ async def _run_local(
         connect_timeout=min(SSH_CONNECT_TIMEOUT, timeout),
     )
 
+    script_args, script_input = interpreter_command("sh", "-c", script)
     process = await asyncio.create_subprocess_exec(
-        "sh", "-c", script,
+        *script_args,
+        **({"stdin": asyncio.subprocess.PIPE} if script_input is not None else {}),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
 
     try:
         stdout, stderr = await asyncio.wait_for(
-            process.communicate(), timeout=timeout + 5,
+            (process.communicate(input=script_input) if script_input is not None else process.communicate()), timeout=timeout + 5,
         )
     except asyncio.TimeoutError:
         try:

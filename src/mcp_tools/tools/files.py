@@ -157,9 +157,9 @@ def _build_python_script(
     paths: Optional[list[str]] = None,
     separator: Optional[str] = None,
     expected_sha256: Optional[str] = None,
-) -> str:
+) -> tuple[str, bytes]:
     """
-    Construit le script Python exécuté dans le conteneur sandbox.
+    Construit le script fixe et ses paramètres JSON destinés à stdin.
 
     Le script utilise boto3 avec la configuration hybride SigV2/SigV4
     requise par Dell ECS Cloud Temple.
@@ -191,9 +191,9 @@ def _build_python_script(
         "concat_max_output_bytes": FILES_MAX_CONTENT_SIZE,
         "concat_max_separator_bytes": FILES_CONCAT_MAX_SEPARATOR_SIZE,
     }
-    params_json = json.dumps(params)
+    params_json = json.dumps(params).encode("utf-8")
 
-    # Le script Python complet — injecté via stdin pour éviter les problèmes d'escaping
+    # Aucun contenu ni credential dans argv : seul ce script fixe y passe.
     script = r'''
 import codecs, hashlib, json, sys, tempfile, traceback
 
@@ -211,7 +211,7 @@ class ObjectChangedError(Exception):
     pass
 
 def main():
-    params = json.loads(PARAMS_JSON)
+    params = json.load(sys.stdin)
     op = params["operation"]
     endpoint = params["endpoint"]
     access_key = params["access_key"]
@@ -644,10 +644,7 @@ except Exception as e:
     print(json.dumps({"status": "error", "message": str(e), "traceback": traceback.format_exc()}, default=str))
 '''
 
-    # Injecter les paramètres dans le script
-    script = script.replace("PARAMS_JSON", repr(params_json))
-
-    return script
+    return script, params_json
 
 
 # =============================================================================
@@ -668,12 +665,13 @@ async def _kill_container(name: str) -> None:
             pass
 
 
-async def _run_in_sandbox(script: str, timeout: int, settings) -> dict:
+async def _run_in_sandbox(program: tuple[str, bytes], timeout: int, settings) -> dict:
     """Exécute le script Python dans un conteneur Docker éphémère avec réseau."""
+    script, params_json = program
     container_name = f"files-{uuid.uuid4().hex[:12]}"
 
     docker_cmd = [
-        "docker", "run", "--rm",
+        "docker", "run", "--rm", "-i",
         f"--name={container_name}",
         "--network=bridge",
         "--read-only",
@@ -695,6 +693,7 @@ async def _run_in_sandbox(script: str, timeout: int, settings) -> dict:
     record_activity("sandbox.starting", message="Création de la sandbox", details={"sandbox_id": container_name, "timeout": container_timeout})
     process = await asyncio.create_subprocess_exec(
         *docker_cmd,
+        stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -702,7 +701,7 @@ async def _run_in_sandbox(script: str, timeout: int, settings) -> dict:
 
     try:
         stdout, stderr = await asyncio.wait_for(
-            process.communicate(), timeout=container_timeout,
+            process.communicate(input=params_json), timeout=container_timeout,
         )
     except asyncio.TimeoutError:
         record_activity("sandbox.timeout", level="warning", message="Délai de sandbox dépassé", details={"sandbox_id": container_name, "timeout": container_timeout})
@@ -750,17 +749,19 @@ async def _run_in_sandbox(script: str, timeout: int, settings) -> dict:
         }
 
 
-async def _run_local(script: str, timeout: int, settings) -> dict:
+async def _run_local(program: tuple[str, bytes], timeout: int, settings) -> dict:
     """Fallback : exécution locale via subprocess (dev sans Docker)."""
+    script, params_json = program
     process = await asyncio.create_subprocess_exec(
         "python3", "-c", script,
+        stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
 
     try:
         stdout, stderr = await asyncio.wait_for(
-            process.communicate(), timeout=timeout + 5,
+            process.communicate(input=params_json), timeout=timeout + 5,
         )
     except asyncio.TimeoutError:
         try:

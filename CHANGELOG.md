@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `files` : le programme Python reste fixe et reçoit les paramètres JSON sur
+  stdin, dans Docker comme dans le repli local. Les textes accentués de plus de
+  128 Kio ne dépassent plus la limite noyau d'un argument de processus. Les
+  bornes métier de taille restent inchangées.
+- `shell`, `http` et `ssh` : les scripts dépassant cette même limite passent
+  également par stdin et un fichier temporaire anonyme. Le programme conserve
+  une entrée standard fermée ; le garde de l'espace shell reste appliqué.
+  Les grands corps HTTP passent à curl par fichier avec `--data-binary`, sans
+  perte des retours de ligne ; les uploads SSH conservent leurs octets.
+  Les arguments externes indivisibles trop grands (URL, en-tête, commande SSH,
+  authentification) sont refusés explicitement, sans afficher leur contenu.
+
 ### Changed
 
 - `calc` : la longueur maximale d'une expression passe de 1 000 à 10 000 caractères,
