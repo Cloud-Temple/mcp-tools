@@ -34,7 +34,7 @@ from pydantic import Field
 from mcp.server.mcpserver import MCPServer, Context
 from ..auth.context import check_tool_access
 from .raw_text import RawText
-from .script_input import interpreter_command, oversized_argument
+from .script_input import incomplete_output, interpreter_command, oversized_argument
 from ..config import get_settings
 from ..observability import bind_activity, record_activity, traced_tool
 
@@ -235,9 +235,9 @@ def _parse_ssh_output(stdout_text: str) -> dict:
     if current_section is not None:
         sections[current_section] = "\n".join(current_lines)
 
-    exit_code = 0
+    exit_code = None
     try:
-        exit_code = int(sections.get("MCP_EXIT", "0").strip())
+        exit_code = int(sections.get("MCP_EXIT", "").strip())
     except ValueError:
         pass
 
@@ -364,6 +364,12 @@ async def _run_in_sandbox(
     record_activity("sandbox.completed", level="error" if process.returncode else "info", message="Sandbox terminée", details={"sandbox_id": container_name, "returncode": process.returncode})
     max_chars = settings.tool_max_output_chars
     parsed = _parse_ssh_output(stdout_text)
+    if parsed["exit_code"] is None or process.returncode != 0:
+        return {"status": "error", "operation": operation, "host": host,
+                "port": port, "username": username, "exit_code": parsed["exit_code"],
+                "sandbox": True,
+                "message": incomplete_output(process.returncode, stderr, max_chars,
+                                             [password, private_key])}
 
     result = {
         "status": "success" if parsed["exit_code"] == 0 else "error",
@@ -452,6 +458,12 @@ async def _run_local(
     stdout_text = stdout.decode(errors="replace")
     max_chars = settings.tool_max_output_chars
     parsed = _parse_ssh_output(stdout_text)
+    if parsed["exit_code"] is None or process.returncode != 0:
+        return {"status": "error", "operation": operation, "host": host,
+                "port": port, "username": username, "exit_code": parsed["exit_code"],
+                "sandbox": False,
+                "message": incomplete_output(process.returncode, stderr, max_chars,
+                                             [password, private_key])}
 
     result = {
         "status": "success" if parsed["exit_code"] == 0 else "error",

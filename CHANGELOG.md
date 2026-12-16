@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Revue du transport stdin : HTTP et SSH refusent les réponses sans code de fin
+  lisible et les lanceurs en échec, avec code processus et stderr borné après
+  masquage des credentials. Un décodage de corps HTTP en échec arrête le script
+  avant curl. Le lanceur Python utilise `-I -S` pour ignorer les modules du cwd.
+
 - `files` : le programme Python reste fixe et reçoit les paramètres JSON sur
   stdin, dans Docker comme dans le repli local. Les textes accentués de plus de
   128 Kio ne dépassent plus la limite noyau d'un argument de processus. Les

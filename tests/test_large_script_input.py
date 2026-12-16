@@ -58,7 +58,7 @@ def test_large_shell_script_and_stdin_eof(harness, monkeypatch, docker, interpre
     monkeypatch.setattr(shell, 'record_activity', lambda *a, **k:None)
     # Le programme lit stdin : le transport ne doit pas lui donner sa propre source.
     comment = '# ' + 'é' * 80000 + '\n'
-    commands = {'bash': 'read ignored; printf OK', 'sh':'read ignored; printf OK',
+    commands = {'bash': 'if IFS= read -r ignored || [ -n "$ignored" ]; then exit 9; fi; printf OK', 'sh':'if IFS= read -r ignored || [ -n "$ignored" ]; then exit 9; fi; printf OK',
                 'python3': 'import sys; assert sys.stdin.read() == ""; print("OK")',
                 'node': '// ' + 'é'*80000 + '\nconst fs=require("fs"); if(fs.readFileSync(0,"utf8")!=="") process.exit(9); console.log("OK");'}
     code = commands[interpreter] if interpreter=='node' else comment + commands[interpreter]
@@ -130,3 +130,12 @@ def test_small_http_auth_value_does_not_shadow_body_option():
     script=http._build_shell_script(http._build_curl_command('https://invalid.test','POST',{},'é'*80000,None,'basic','-d',10,True))
     assert '-u -d' in script
     assert '--data-binary @/tmp/request-body' in script
+
+
+@pytest.mark.parametrize('interpreter', ['bash', 'sh'])
+@pytest.mark.parametrize('input_bytes', [b'line\n', b'partial', b'\n'])
+def test_shell_eof_assertion_rejects_nonempty_input(interpreter, input_bytes):
+    code = 'if IFS= read -r ignored || [ -n "$ignored" ]; then exit 9; fi; printf OK'
+    result = subprocess.run([interpreter, '-c', code], input=input_bytes, capture_output=True, timeout=5)
+    assert result.returncode == 9
+    assert result.stdout == b''

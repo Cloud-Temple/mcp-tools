@@ -32,7 +32,7 @@ from pydantic import Field
 from mcp.server.mcpserver import MCPServer, Context
 from ..auth.context import check_tool_access
 from .raw_text import RawText
-from .script_input import interpreter_command, oversized_argument
+from .script_input import incomplete_output, interpreter_command, oversized_argument
 from ..config import get_settings
 from ..observability import bind_activity, record_activity, traced_tool
 
@@ -196,7 +196,7 @@ def _build_shell_script(curl_parts: list[str]) -> str:
         data = curl_parts[index + 1]
         if oversized_argument(data):
             encoded = base64.b64encode(data.encode("utf-8")).decode("ascii")
-            prelude = "base64 -d > /tmp/request-body <<'MCP_REQUEST_BODY'\n" + encoded + "\nMCP_REQUEST_BODY\n"
+            prelude = "base64 -d > /tmp/request-body <<'MCP_REQUEST_BODY' || exit $?\n" + encoded + "\nMCP_REQUEST_BODY\n"
             curl_parts[index:index + 2] = ["--data-binary", "@/tmp/request-body"]
     if any(oversized_argument(part) for part in curl_parts):
         raise ValueError("HTTP : URL, en-tête ou authentification trop volumineux pour un argument système")
@@ -267,9 +267,9 @@ def _parse_curl_output(stdout_text: str) -> dict:
     stderr = sections.get("MCP_STDERR", "").strip()
 
     # Exit code curl
-    exit_code = 0
+    exit_code = None
     try:
-        exit_code = int(sections.get("MCP_EXIT", "0").strip())
+        exit_code = int(sections.get("MCP_EXIT", "").strip())
     except ValueError:
         pass
 
@@ -380,6 +380,13 @@ async def _run_in_sandbox(
     record_activity("sandbox.completed", level="error" if process.returncode else "info", message="Sandbox terminée", details={"sandbox_id": container_name, "returncode": process.returncode})
     max_chars = settings.tool_max_output_chars
     parsed = _parse_curl_output(stdout_text)
+    if parsed["exit_code"] is None or process.returncode != 0:
+        credentials = [auth_value, *headers.values()]
+        if auth_type == "basic" and auth_value:
+            credentials += [auth_value.partition(":")[2], base64.b64encode(auth_value.encode()).decode()]
+        credentials += [value[7:] for value in headers.values() if value.lower().startswith("bearer ")]
+        return {"status": "error", "sandbox": True,
+                "message": incomplete_output(process.returncode, stderr, max_chars, credentials)}
 
     # Erreur de transport curl (exit code != 0 ET pas de status HTTP)
     if parsed["exit_code"] != 0 and parsed["status_code"] == 0:

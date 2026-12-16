@@ -32,4 +32,14 @@ def interpreter_command(shell: str, flag: str, script: str) -> tuple[list[str], 
     """Les appels courts restent identiques ; les grands passent par stdin."""
     if not oversized_argument(script):
         return [shell, flag, script], None
-    return ['python3', '-c', _LAUNCHER, shell], script.encode('utf-8')
+    return ['python3', '-I', '-S', '-c', _LAUNCHER, shell], script.encode('utf-8')
+
+
+def incomplete_output(returncode: int | None, stderr: bytes, max_chars: int,
+                      secrets: list[str | None]) -> str:
+    """Diagnostic borné du lanceur ; masquer les credentials avant troncature."""
+    diagnostic = stderr.decode(errors="replace").strip()
+    for value in sorted({value for value in secrets if value}, key=len, reverse=True):
+        diagnostic = diagnostic.replace(value, "[redacted]")
+    return (f"Sortie incomplète ou illisible (MCP_EXIT), returncode={returncode}; "
+            f"stderr: {diagnostic}")[:max_chars]
