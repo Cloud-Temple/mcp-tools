@@ -17,8 +17,9 @@
 # Stage 1 : Build Caddy avec plugins
 FROM caddy:2.11.9-builder@sha256:409a9e515de42fb07fda78ac23b0c37f75d6a039858c399cad3de5c1c97eeeeb AS builder
 
+# coraza-caddy v2.7.1 (CRS 4.31) attend tx.allowed_methods au format pipe : migration à part.
 RUN xcaddy build v2.11.9 \
-    --with github.com/corazawaf/coraza-caddy/v2@v2.7.1 \
+    --with github.com/corazawaf/coraza-caddy/v2@v2.6.2 \
     --with github.com/mholt/caddy-ratelimit@v0.1.0
 
 # Stage 2 : Image finale

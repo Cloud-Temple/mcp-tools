@@ -78,25 +78,51 @@ def logical_lines(text: str) -> list[str]:
     return lines
 
 
+SHELL_SEPARATOR = re.compile(r"&&|\|\||;|\|")
+
+
 def parse(text: str) -> dict:
-    """Bases `FROM`, commandes `xcaddy build` et leurs plugins."""
+    """Images externes (`FROM`, `COPY --from`), commandes `xcaddy build`."""
     stages: set[str] = set()
     bases: list[str] = []
     builds: list[list[str]] = []
     for line in logical_lines(text):
         words = line.split()
-        if words[0].upper() == "FROM":
+        instruction = words[0].upper()
+        if instruction == "FROM":
             args = [w for w in words[1:] if not w.startswith("--")]
             image = args[0]
             if image.lower() not in stages:
                 bases.append(image)
             if len(args) >= 3 and args[1].upper() == "AS":
                 stages.add(args[2].lower())
-        elif words[0].upper() == "RUN" and "xcaddy" in words:
-            idx = words.index("xcaddy")
-            if idx + 1 < len(words) and words[idx + 1] == "build":
-                builds.append(words[idx + 2 :])
+        elif instruction in {"COPY", "ADD"}:
+            # `COPY --from=image:tag` tire une image externe sans `FROM`.
+            for word in words[1:]:
+                if word.startswith("--from="):
+                    source = word.split("=", 1)[1]
+                    if source.lower() not in stages and not source.isdigit():
+                        bases.append(source)
+        elif instruction == "RUN":
+            # Plusieurs commandes peuvent être chaînées dans un même RUN.
+            for command in SHELL_SEPARATOR.split(line[len(words[0]) :]):
+                cmd = command.split()
+                for i in range(len(cmd) - 1):
+                    if cmd[i].endswith("xcaddy") and cmd[i + 1] == "build":
+                        builds.append(cmd[i + 2 :])
     return {"bases": bases, "builds": builds}
+
+
+def image_name_tag(image: str) -> tuple[str, str]:
+    """(`nom`, `tag`) d'une référence d'image ; tag vide s'il n'y en a pas.
+
+    Le tag suit le dernier `:` du dernier segment : `registre:5000/caddy`
+    porte un port, pas un tag.
+    """
+    ref = image.split("@", 1)[0]
+    head, slash, last = ref.rpartition("/")
+    name, colon, tag = last.partition(":")
+    return head + slash + name, tag if colon else ""
 
 
 def violations(text: str) -> list[str]:
@@ -108,9 +134,8 @@ def violations(text: str) -> list[str]:
     for image in parsed["bases"]:
         if not DIGEST.search(image):
             found.append(f"FROM {image} : sans empreinte @sha256")
-        name_tag = image.split("@", 1)[0]
-        name, _, tag = name_tag.rpartition(":")
-        if not name:
+        name, tag = image_name_tag(image)
+        if not tag:
             found.append(f"FROM {image} : sans tag")
             continue
         if name.rsplit("/", 1)[-1] == "caddy":
@@ -120,10 +145,7 @@ def violations(text: str) -> list[str]:
                 continue
             caddy_versions.append(tuple(int(g) for g in m.groups()[:3]))
 
-    if not any(
-        b.split("@", 1)[0].rpartition(":")[0].rsplit("/", 1)[-1] == "caddy"
-        for b in parsed["bases"]
-    ):
+    if not any(image_name_tag(b)[0].rsplit("/", 1)[-1] == "caddy" for b in parsed["bases"]):
         found.append("aucune base FROM caddy")
 
     if not parsed["builds"]:
@@ -139,9 +161,12 @@ def violations(text: str) -> list[str]:
 
         plugins: set[str] = set()
         for i, word in enumerate(args):
-            if word != "--with":
+            if word == "--with":
+                spec = args[i + 1] if i + 1 < len(args) else ""
+            elif word.startswith("--with="):
+                spec = word.split("=", 1)[1]
+            else:
                 continue
-            spec = args[i + 1] if i + 1 < len(args) else ""
             module, sep, mod_version = spec.partition("@")
             # `--with module=chemin_local` remplace le module par un chemin :
             # aucune version n'y est vérifiable.
@@ -170,13 +195,17 @@ def test_waf_dockerfile_is_fully_pinned():
 
 
 def test_detector_rejects_the_floating_dockerfile():
-    problems = violations(FLOATING_DOCKERFILE)
-    assert "FROM caddy:2-builder : sans empreinte @sha256" in problems
-    assert "FROM caddy:2-alpine : sans empreinte @sha256" in problems
-    assert "FROM caddy:2-builder : tag Caddy flottant (2-builder)" in problems
-    assert "xcaddy build sans version de Caddy explicite" in problems
-    assert "--with github.com/corazawaf/coraza-caddy/v2 : plugin sans version" in problems
-    assert "--with github.com/mholt/caddy-ratelimit : plugin sans version" in problems
+    assert sorted(violations(FLOATING_DOCKERFILE)) == sorted(
+        [
+            "FROM caddy:2-builder : sans empreinte @sha256",
+            "FROM caddy:2-builder : tag Caddy flottant (2-builder)",
+            "FROM caddy:2-alpine : sans empreinte @sha256",
+            "FROM caddy:2-alpine : tag Caddy flottant (2-alpine)",
+            "xcaddy build sans version de Caddy explicite",
+            "--with github.com/corazawaf/coraza-caddy/v2 : plugin sans version",
+            "--with github.com/mholt/caddy-ratelimit : plugin sans version",
+        ]
+    )
 
 
 PINNED = DOCKERFILE.read_text()
@@ -225,3 +254,34 @@ def test_detector_enforces_the_caddy_floor():
     old = PINNED.replace("2.11.9", "2.8.4")
     problems = violations(old)
     assert any("antérieur à" in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("added", "expected"),
+    [
+        # Option collée par `=`.
+        (
+            "RUN xcaddy build v2.11.9 --with=github.com/example/unpinned",
+            "--with github.com/example/unpinned : plugin sans version",
+        ),
+        # Image externe tirée par `COPY --from` sans `FROM`.
+        (
+            "COPY --from=alpine:latest /etc/ssl/certs /etc/ssl/certs",
+            "FROM alpine:latest : sans empreinte @sha256",
+        ),
+        # Second build chaîné derrière un build épinglé, dans le même RUN.
+        (
+            "RUN xcaddy build v2.11.9 && xcaddy build --output /tmp/caddy",
+            "xcaddy build sans version de Caddy explicite",
+        ),
+        # Port de registre pris pour un tag.
+        (
+            "FROM registry:5000/caddy@sha256:" + "0" * 64,
+            "FROM registry:5000/caddy@sha256:" + "0" * 64 + " : sans tag",
+        ),
+    ],
+    ids=["with-equals", "copy-from-image", "chained-xcaddy", "registry-port"],
+)
+def test_detector_sees_less_common_dockerfile_syntax(added, expected):
+    problems = violations(PINNED + "\n" + added + "\n")
+    assert expected in problems, problems
