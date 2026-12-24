@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.11.2] — en préparation, non publiée
+
+### Fixed
+
+- WAF : l'image est construite sur des bases épinglées par tag et empreinte
+  (`caddy:2.11.9-builder`, `caddy:2.11.9-alpine`), avec `xcaddy build v2.11.9`,
+  coraza-caddy `v2.7.1` et caddy-ratelimit `v0.1.0`. Les bases flottantes
+  `caddy:2-builder` et `caddy:2-alpine` donnaient la version du jour du build,
+  et une version de Caddy 2.8.x a été mesurée en train de couper parfois des
+  réponses SSE MCP, défaut absent en 2.11.9. Le Caddyfile charge sans
+  modification. `tests/test_waf_image_pins_76.py` refuse une base, un
+  `xcaddy build` ou un plugin non épinglé, et une version de Caddy antérieure à
+  2.11.9 (#76).
+
 ## [0.11.1] — en préparation, non publiée
 
 ### Changed
